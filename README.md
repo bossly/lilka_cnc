@@ -1,4 +1,4 @@
-Кастомна прошивка для консолі Лілка https://github.com/and3rson/lilka щоб керувати CNC на базі GRBL прошивок.
+Кастомна прошивка для консолі Лілка https://github.com/lilka-dev щоб керувати CNC на базі GRBL прошивок.
 
 Дана прошивка дозволяє:
 - [X] ручне керування по X, Y осям ✅
@@ -21,6 +21,8 @@ https://github.com/user-attachments/assets/90e4e536-eb7d-4d8d-a38f-3d12e8221f3c
 | TX | RX |
 | GND | GND |
 | ![Connection diagram](assets/lilka-wire.jpeg) | ![Connection diagram](assets/arudino-uno-cncshield.jpeg) |
+
+> Тестую на **Arduino Uno** з прошивкою https://github.com/grbl/grbl (не працює з Arduino nano, чомусь uart не може працювати поза usb)
 
 ## Запустити
 
