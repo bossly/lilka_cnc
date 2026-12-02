@@ -19,9 +19,14 @@ BUILD_DIR = .pio/build/$(ENV)
 PIO_CORE_DIR ?= $(or $(PLATFORMIO_CORE_DIR),$(HOME)/.platformio)
 BOOT_APP0 ?= $(PIO_CORE_DIR)/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin
 MERGED_BIN = $(BUILD_DIR)/lilcnc_merged.bin
+# Run esptool the same way the PlatformIO build does: PlatformIO's own Python + the platform's
+# tool-esptoolpy (v4.x, where the command is esptool.py and the subcommand is merge_bin).
+# `pio pkg exec` may pick a different esptool version, whose entry point isn't executable.
+PIO_PYTHON ?= $(dir $(shell command -v $(PIO)))python
+ESPTOOL_PY ?= $(PIO_CORE_DIR)/packages/tool-esptoolpy/esptool.py
 
 merged: all ## Build a full flash image (for the emulator or flashing at 0x0)
-	$(PIO) pkg exec --package tool-esptoolpy -- esptool --chip esp32s3 merge-bin \
+	$(PIO_PYTHON) $(ESPTOOL_PY) --chip esp32s3 merge_bin \
 		-o $(MERGED_BIN) \
 		0x0 $(BUILD_DIR)/bootloader.bin \
 		0x8000 $(BUILD_DIR)/partitions.bin \
