@@ -5,7 +5,8 @@
 #include "GCodeSender.h"
 #include "FileSelect.h"
 #include "JogControl.h"
-#include <regex> // Add for regex parsing
+#include "ui/Format.h"
+#include "ui/Widgets.h"
 
 #define PIN_RX     44
 #define PIN_TX     43
@@ -18,13 +19,7 @@ SerialGrblParser grblParser(GrblSerial);
 FileSelect fileSelector(grblParser);
 JogControl jogControl(grblParser);
 
-int x = 0, y = 0, z = 0;
-bool isHold = false;
-bool isJog = false;
-bool isFile = false;
-
 static unsigned long startTime = 0; // Start time for command timestamping
-Grbl::MachineState machineState = Grbl::MachineState::Idle;
 
 std::string grblVersion = "Unknown"; // Store parsed version
 
@@ -66,44 +61,83 @@ void setup() {
         }
     };
 
-    grblParser.softReset(); // Reset GRBL on startup
+    std::ignore = grblParser.softReset(); // Reset GRBL on startup
+}
+
+static const ui::Icon HOME_ICONS[] = {ui::Icon::Jog, ui::Icon::Sd, ui::Icon::Settings};
+static const char* HOME_LABELS[] = {"Jog", "SD", "Settings"};
+static const int HOME_TILE_COUNT = 3;
+static int homeIndex = 0;
+
+static void drawHome(lilka::Canvas& canvas) {
+    ui::clear(canvas);
+    Grbl::MachineState state = grblParser.machineState();
+    ui::drawStatusBar(canvas, grblVersion.c_str(), ui::stateName(state), ui::stateBg(state), ui::stateFg(state));
+
+    const int gap = 8;
+    const int tileW = (ui::SCREEN_W - 2 * ui::SAFE_X - (HOME_TILE_COUNT - 1) * gap) / HOME_TILE_COUNT;
+    const int tileH = 120;
+    const int tileY = ui::CONTENT_TOP + 14;
+    for (int i = 0; i < HOME_TILE_COUNT; i++) {
+        int x = ui::SAFE_X + i * (tileW + gap);
+        ui::drawTile(canvas, x, tileY, tileW, tileH, HOME_ICONS[i], HOME_LABELS[i], i == homeIndex);
+    }
+
+    std::string position = "X " + ui::formatCoord(grblParser.getWorkCoordinate(Grbl::Axis::X)) + "   Y " +
+                           ui::formatCoord(grblParser.getWorkCoordinate(Grbl::Axis::Y)) + "   Z " +
+                           ui::formatCoord(grblParser.getWorkCoordinate(Grbl::Axis::Z));
+    canvas.setFont(FONT_6x12);
+    ui::drawText(canvas, position.c_str(), ui::SCREEN_W / 2, tileY + tileH + 26, ui::color::Muted, 1);
+
+    ui::drawFooter(canvas, {{"<>", "select"}, {"B", "open"}});
+    lilka::display.drawCanvas(&canvas);
+}
+
+static void showSettings() {
+    lilka::Canvas canvas;
+    while (true) {
+        lilka::State state = lilka::controller.getState();
+        if (state.a.justPressed) {
+            return;
+        }
+        ui::clear(canvas);
+        ui::drawStatusBar(canvas, "SETTINGS", nullptr, 0, 0);
+        canvas.setFont(FONT_8x13);
+        ui::drawText(canvas, "Coming soon", ui::SCREEN_W / 2, 120, ui::color::Muted, 1);
+        ui::drawFooter(canvas, {{"A", "back"}});
+        lilka::display.drawCanvas(&canvas);
+        grblParser.update();
+    }
 }
 
 void loop() {
     lilka::Canvas canvas;
 
     bool ok = grblParser.sendCommandExpectingOk(Grbl::Command::ViewBuildInfo);
-
     if (!ok) {
         grblVersion = "Unknown"; // Reset version if command fails
     }
 
-    lilka::Menu main("GRBL Controller");
-
-    main.addItem("Почати");
-    main.addItem("Вибрати файл");
-    //main.addItem("Налаштування");
-    main.addActivationButton(lilka::Button::A); // Add activation button for menu selection
-
-    while (!main.isFinished()) {
-        main.update();
-        main.draw(&canvas);
-
-        canvas.setCursor(38, 150); // FONT_Y / 2
-        canvas.setFont(FONT_8x13);
-        canvas.setTextColor(lilka::colors::White);
-        canvas.setTextSize(1);
-        canvas.print("Status: ");
-        canvas.print(grblVersion.c_str());
-
-        lilka::display.drawCanvas(&canvas);
+    while (true) {
+        lilka::State state = lilka::controller.getState();
+        if (state.left.justPressed) {
+            homeIndex = (homeIndex + HOME_TILE_COUNT - 1) % HOME_TILE_COUNT;
+        }
+        if (state.right.justPressed) {
+            homeIndex = (homeIndex + 1) % HOME_TILE_COUNT;
+        }
+        if (state.b.justPressed || state.select.justPressed) {
+            break;
+        }
+        grblParser.update();
+        drawHome(canvas);
     }
 
-    int index = main.getCursor();
-
-    if (index == 0) {
+    if (homeIndex == 0) {
         jogControl.show();
-    } else if (index == 1) {
+    } else if (homeIndex == 1) {
         fileSelector.show();
+    } else {
+        showSettings();
     }
 }

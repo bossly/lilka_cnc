@@ -1,104 +1,109 @@
 #include "JogControl.h"
+#include "ui/Widgets.h"
 
-// Constructor to initialize with the GRBL parser
+static const unsigned long KEY_FLASH_MS = 150;
+
 JogControl::JogControl(SerialGrblParser& parser) : grblParser(parser) {
-    // Initialize coordinates
 }
 
 void JogControl::show() {
-    static unsigned long startTime = millis(); // Start time for command timestamping
-    bool ok = grblParser.softReset();
+    std::ignore = grblParser.softReset();
 
-    grblParser.onGCodeAboutToBeSent = [this](std::string command) {
-        // Add command to list
-        unsigned long timestamp = millis() - startTime;
-        commandList.push_back(std::to_string(timestamp / 100) + ": " + command);
-        // Serial.printf("Sending command: %s\n", command.c_str());
-    };
-
-    grblParser.onResponseAboutToBeProcessed = [this](std::string response) {
-        // Serial.printf("Got response: %s\n", response.c_str());
-        // add command to list
-        unsigned long timestamp = millis() - startTime;
-        commandList.push_back(std::to_string(timestamp / 100) + ": " + response);
-    };
+    // Start from where the machine reports it is, so the first jog doesn't jump.
+    x = grblParser.getWorkCoordinate(Grbl::Axis::X);
+    y = grblParser.getWorkCoordinate(Grbl::Axis::Y);
+    z = grblParser.getWorkCoordinate(Grbl::Axis::Z);
 
     while (true) {
-        bool ok;
         lilka::State state = lilka::controller.getState();
 
-        if (state.up.justPressed) {
-            y += distance;
-            ok = grblParser.jog(feedRate, {{Grbl::Axis::Y, y}});
-        }
-        if (state.down.justPressed) {
-            y -= distance;
-            ok = grblParser.jog(feedRate, {{Grbl::Axis::Y, y}});
-        }
-        if (state.left.justPressed) {
-            x -= distance;
-            ok = grblParser.jog(feedRate, {{Grbl::Axis::X, x}});
-        }
-        if (state.right.justPressed) {
-            x += distance;
-            ok = grblParser.jog(feedRate, {{Grbl::Axis::X, x}});
-        }
-        if (state.c.justPressed) {
-            ok = grblParser.softReset();
-        }
-        if (state.b.justPressed) {
-            break; // Exit jog mode
-        }
-        
+        if (state.up.justPressed) jogAxis(Grbl::Axis::Y, y, step, Key::Up);
+        if (state.down.justPressed) jogAxis(Grbl::Axis::Y, y, -step, Key::Down);
+        if (state.left.justPressed) jogAxis(Grbl::Axis::X, x, -step, Key::Left);
+        if (state.right.justPressed) jogAxis(Grbl::Axis::X, x, step, Key::Right);
+        if (state.c.justPressed) jogAxis(Grbl::Axis::Z, z, step, Key::ZUp);
+        if (state.d.justPressed) jogAxis(Grbl::Axis::Z, z, -step, Key::ZDown);
+        if (state.select.justPressed) step = ui::nextStep(step);
+        if (state.a.justPressed) break;
+
         updateDisplay();
         grblParser.update();
     }
+}
 
-    // Clear the canvas when exiting jog mode
-    grblParser.onGCodeAboutToBeSent = nullptr;
-    grblParser.onResponseAboutToBeProcessed = nullptr;
+void JogControl::jogAxis(Grbl::Axis axis, float& target, float delta, Key key) {
+    target += delta;
+    std::ignore = grblParser.jog(feedRate, {{axis, target}});
+    lastKey = key;
+    lastKeyAt = millis();
+}
+
+void JogControl::drawAxisRow(lilka::Canvas& canvas, const char* label, uint16_t labelColor, float value,
+                             int baseline, bool highlighted) {
+    const int left = ui::SAFE_X + 4;
+    const int right = 168;
+    if (highlighted) {
+        canvas.fillRoundRect(left - 4, baseline - 20, right - left + 12, 28, ui::RADIUS_ROW, ui::color::Surface);
+    }
+    canvas.setFont(FONT_10x20);
+    ui::drawText(canvas, label, left + 4, baseline, labelColor);
+    ui::drawText(canvas, ui::formatCoord(value).c_str(), right, baseline, ui::color::Text, 2);
+}
+
+void JogControl::drawDpad(lilka::Canvas& canvas) {
+    const int size = 30;
+    const int cx = 222, cy = 92;
+    struct Pad {
+        Key key;
+        int dx, dy;
+        const char* label;
+    };
+    const Pad pads[] = {
+        {Key::Up, 0, -1, "Y+"}, {Key::Down, 0, 1, "Y-"}, {Key::Left, -1, 0, "X-"}, {Key::Right, 1, 0, "X+"}};
+
+    bool flashing = millis() - lastKeyAt < KEY_FLASH_MS;
+    canvas.setFont(FONT_6x12);
+    for (const Pad& pad : pads) {
+        int px = cx - size / 2 + pad.dx * (size + 4);
+        int py = cy - size / 2 + pad.dy * (size + 4);
+        bool lit = flashing && lastKey == pad.key;
+        canvas.fillRoundRect(px, py, size, size, ui::RADIUS_CHIP, lit ? ui::color::Accent : ui::color::Chip);
+        ui::drawText(canvas, pad.label, px + size / 2, py + size / 2 + 4, lit ? ui::color::OnAccent : ui::color::Text,
+                     1);
+    }
 }
 
 void JogControl::updateDisplay() {
     lilka::Canvas canvas;
+    ui::clear(canvas);
 
-    canvas.fillScreen(lilka::colors::Black);
-    canvas.setTextColor(lilka::colors::White);
-    canvas.setFont(FONT_6x12);
-    canvas.setCursor(30, 10);
-    canvas.print("X: " + String(x) + " Y: " + String(y) + " Z: " + String(z));
-    canvas.setCursor(120, 10);
+    Grbl::MachineState state = grblParser.machineState();
+    ui::drawStatusBar(canvas, "JOG", ui::stateName(state), ui::stateBg(state), ui::stateFg(state));
 
-    machineState = grblParser.machineState();
+    // Show the position GRBL reports; the jog targets only drive the next move.
+    bool flashing = millis() - lastKeyAt < KEY_FLASH_MS;
+    bool xLit = flashing && (lastKey == Key::Left || lastKey == Key::Right);
+    bool yLit = flashing && (lastKey == Key::Up || lastKey == Key::Down);
+    bool zLit = flashing && (lastKey == Key::ZUp || lastKey == Key::ZDown);
+    drawAxisRow(canvas, "X", ui::color::AxisX, grblParser.getWorkCoordinate(Grbl::Axis::X), 62, xLit);
+    drawAxisRow(canvas, "Y", ui::color::AxisY, grblParser.getWorkCoordinate(Grbl::Axis::Y), 98, yLit);
+    drawAxisRow(canvas, "Z", ui::color::AxisZ, grblParser.getWorkCoordinate(Grbl::Axis::Z), 134, zLit);
 
-    if (machineState == Grbl::MachineState::Door || machineState == Grbl::MachineState::Hold ||
-        machineState == Grbl::MachineState::Alarm) {
-        canvas.setTextColor(lilka::colors::Red);
-    } else {
-        canvas.setTextColor(lilka::colors::Green);
-    }
+    drawDpad(canvas);
 
-    canvas.print("Status: " + String(Grbl::machineStates[static_cast<int>(machineState)]));
+    // Step pills and feed rate
+    const int pillY = 160, pillH = 20;
+    bool coarse = ui::isCoarse(step);
+    int px = ui::SAFE_X + 4;
+    px += ui::drawPill(canvas, px, pillY, pillH, "COARSE 10", coarse ? ui::color::Accent : ui::color::Chip,
+                       coarse ? ui::color::OnAccent : ui::color::Dim) +
+          6;
+    px += ui::drawPill(canvas, px, pillY, pillH, "FINE 0.1", coarse ? ui::color::Chip : ui::color::Accent,
+                       coarse ? ui::color::Dim : ui::color::OnAccent) +
+          10;
+    String feed = "F" + String(feedRate);
+    ui::drawText(canvas, feed.c_str(), px, pillY + pillH / 2 + 4, ui::color::Muted);
 
-    // Display list of commands sent to GRBL
-    canvas.setTextColor(lilka::colors::White);
-    canvas.setCursor(10, 25);
-    canvas.print("Commands sent to GRBL:\n");
-
-    size_t maxCommands = 16;
-
-    if (commandList.size() > maxCommands) {
-        commandList.erase(commandList.begin(), commandList.end() - maxCommands);
-    }
-
-    size_t line = 35;
-    size_t lineHeight = 12; // Set line height for command display
-
-    // Display each command
-    for (size_t i = 0; i < commandList.size(); i++) {
-        canvas.setCursor(10, line + i * lineHeight);
-        canvas.print(commandList[i].c_str());
-    }
-
+    ui::drawFooter(canvas, {{"C", "Z+"}, {"D", "Z-"}, {"SEL", "step"}, {"A", "back"}});
     lilka::display.drawCanvas(&canvas);
 }
